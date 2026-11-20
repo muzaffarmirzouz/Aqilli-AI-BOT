@@ -154,6 +154,29 @@ def _text_of(top: dict) -> str:
     return html.unescape(t).strip()
 
 
+_LINK = re.compile(r"(?:https?://|www\.)\S+|\bt\.me/\S+", re.I)
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
+
+
+def _clean_reply(text: str, strip_links: bool = False) -> str:
+    """YouTube faqat oddiy matnni qabul qiladi: HTML teglar, Telegram belgilash, yashirin belgilar olib tashlanadi."""
+    t = html.unescape(text or "")
+    t = re.sub(r"<[^>]+>", "", t)                       # <b>, <a href>, <code> ...
+    t = re.sub(r"\|\|(.+?)\|\|", r"\1", t)               # Telegram spoiler
+    t = re.sub(r"(\*\*|__|~~|`)", "", t)                 # markdown
+    t = _CTRL.sub("", t)
+    if strip_links:
+        t = _LINK.sub("", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()[:900]
+
+
+def _short_err(e: Exception) -> str:
+    """Google xato matnidagi HTML'ni olib, qisqa va toza ko'rinishga keltiradi."""
+    return html.escape(re.sub(r"<[^>]+>", "", str(e)))[:300]
+
+
 def _author_ok(author: str) -> bool:
     now = time.time()
     lst = [t for t in _author_rate.get(author, []) if now - t < 3600]
@@ -216,26 +239,47 @@ async def process(threads: list[dict]) -> int:
         author_ch = ((sn.get("authorChannelId") or {}).get("value")) or ""
         if author_ch == me or (th.get("snippet") or {}).get("totalReplyCount", 0) > 0:
             continue
+        if (th.get("snippet") or {}).get("canReply") is False:   # javob yozish yopiq (bolalar videosi, o'chirilgan va h.k.)
+            continue
+        parent = top.get("id") or ""
+        if not parent or "." in parent:      # faqat asosiy izohga javob yoziladi (javobning ID'sida nuqta bo'ladi)
+            continue
         text = _text_of(top)
         if not text or not _author_ok(author_ch or sn.get("authorDisplayName", "")):
             continue
-        reply = await _make_reply(text, sn.get("authorDisplayName", ""), sn.get("videoId", ""))
+        reply = _clean_reply(await _make_reply(text, sn.get("authorDisplayName", ""), sn.get("videoId", "")))
         if not reply:
             continue
         if not _take():                     # kunlik limit (kvota) — har bir yozilgan javob hisoblanadi
             continue
         await asyncio.sleep(2)
         try:
-            await _api("POST", "comments", {"part": "snippet"},
-                       {"snippet": {"parentId": top.get("id") or tid, "textOriginal": reply}})
+            try:
+                await _api("POST", "comments", {"part": "snippet"},
+                           {"snippet": {"parentId": parent, "textOriginal": reply}})
+            except YtError as e1:
+                if e1.reason not in ("processingFailure", "invalidCommentMetadata", "commentTextTooLong"):
+                    raise
+                # YouTube matnni qabul qilmadi → havolalarsiz, qisqa toza matn bilan yana bir marta
+                log.warning("ytflow: 1-urinish rad etildi (%s), matn: %r", e1.reason, reply)
+                reply2 = _clean_reply(reply, strip_links=True)[:500]
+                if not reply2:
+                    raise
+                await asyncio.sleep(2)
+                await _api("POST", "comments", {"part": "snippet"},
+                           {"snippet": {"parentId": parent, "textOriginal": reply2}})
             sent += 1
         except YtError as e:
-            log.warning("ytflow: javob yozilmadi: %s", e)
+            log.warning("ytflow: javob yozilmadi: %s | parent=%s | matn=%r", e, parent, reply)
             if e.reason in ("quotaExceeded", "dailyLimitExceeded"):
                 _blocked_until[0] = time.time() + 6 * 3600
                 await igflow._alert("⚠️ YouTube kunlik kvotasi tugadi — keyinroq qayta urinadi.")
                 break
-            await igflow._alert(f"⚠️ YouTube izohiga javob yozilmadi: {html.escape(str(e))[:200]}")
+            if e.reason in ("commentNotFound", "forbidden", "parentCommentIsPrivate", "processingFailure"):
+                continue                     # bitta izohga xos muammo — adminni bezovta qilmaymiz, logda bor
+            await igflow._alert(
+                f"⚠️ YouTube izohiga javob yozilmadi ({html.escape(e.reason or str(e.status))}):\n"
+                f"{_short_err(e)}\n\nIzoh: {html.escape(text[:150])}\nJavob: {html.escape(reply[:200])}")
     db.kv_set(KV_SEEN, json.dumps(seen[-1000:]))
     return sent
 
