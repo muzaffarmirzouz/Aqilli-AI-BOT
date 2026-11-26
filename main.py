@@ -7,10 +7,9 @@ from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
 
 from bot.config import BOT_TOKEN
-from bot.handlers import offer_site_article, router
-from bot import igflow, meta, namoz_xabar, site, ytflow
+from bot.handlers import router
+from bot import igflow, namoz_xabar, ytflow
 from yandex import kolonka
-from bot.jobs import notify_admins
 from bot.jobs import scheduler
 from bot.prayer_table import load_dir
 from bot.subscribe import SubscribeMiddleware
@@ -42,8 +41,6 @@ async def main():
         BotCommand(command="kolonka", description="Yandex kolonka eslatma"),
     ])
     task = asyncio.create_task(scheduler(bot))
-    site_task = asyncio.create_task(site.watcher(bot, offer_site_article, notify_admins))
-    ig_task = asyncio.create_task(meta.ig_refresher(lambda t: notify_admins(bot, t)))
     ys_task = asyncio.create_task(kolonka.scheduler(bot))
     pn_task = asyncio.create_task(namoz_xabar.scheduler(bot))
     yt_task = asyncio.create_task(ytflow.watcher())
@@ -51,8 +48,6 @@ async def main():
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         task.cancel()
-        site_task.cancel()
-        ig_task.cancel()
         ys_task.cancel()
         pn_task.cancel()
         yt_task.cancel()

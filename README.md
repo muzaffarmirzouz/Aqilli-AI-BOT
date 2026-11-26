@@ -14,60 +14,8 @@ Hamma foydalanishi mumkin bo'lgan Telegram bot:
 - 📢 **Kanal/guruhga admin qilinsa** — har kuni 21:00 da namoz vaqtlari rasmi chiqadi. Ob-havo va dollar kursi rasmlari faqat kanal panelida yoqilsa qo'shiladi (standart: o'chiq).
   Rasmda har doim Namanganliklar.uz nomi va logosi bo'ladi (kanal nomi yozilmaydi).
 
-## 📰 Yangilik rasmi (faqat adminlar)
-Botga rasm yuboring, izohiga sarlavha yozing — Namanganliklar.uz shablonidagi tayyor rasm qaytadi, izohida sarlavha qalin (jirniy) yozuvda.
-- Urg'u (qizil): `*so'z*` · Teg (qizil yorliq): `[Tezkor] Sarlavha` · Kirill va lotin ikkalasi ham ishlaydi
-- Yagona uslub — «To'liq rasm». Rasm ostidagi tugmalar: format (1:1 / 4:5), matnni o'zgartirish
-- Oxirgi tanlangan format eslab qolinadi
-- Izoh: qalin sarlavha → «БАТАФСИЛ ЎҚИШ 👉 havola» → «Бизнинг саҳифаларга обуна бўлинг» + Telegram | Instagram | YouTube havolalari.
-  Havolalar: `SOCIAL_TELEGRAM` (standart https://t.me/Namanganliklar_uz), `SOCIAL_INSTAGRAM`, `SOCIAL_YOUTUBE`
-- Rasm pastida: chapda sana va 1 USD kursi; o'ngda veb-sayt, Telegram, Instagram, Facebook, YouTube belgilari va Namanganliklar.uz
-- 📤 **Kanalga yuborish** — @Namanganliklar_uz yoki bot ulangan istalgan kanalga (yoki hammasiga) forward belgisisiz, toza post qilib yuboradi; tasdiqlashdan keyin yuboriladi, post havolasi qaytadi
-  (bot o'sha kanalda «Xabar joylash» huquqiga ega admin bo'lishi kerak)
-
-## 📘 Facebook va 📸 Instagram'ga joylash
-«📤 Kanalga yuborish» ro'yxatida Telegram kanallaridan keyin «📘 Facebook», «📸 Instagram» va «🌐 Hammasiga» chiqadi.
-- Yuborgandan keyin tugmalar joyida qoladi: yuborilgan joylar ✅ bilan belgilanadi, qayta bosilsa «avval yuborilgan» deydi; «🌐 Qolganlariga» — hali yuborilmaganlariga.
-- **Facebook:** rasm + sarlavha + «БАТАФСИЛ ЎҚИШ 👉 maqola havolasi»
-- **Instagram:** rasm + sarlavha + maqolaning **to'liq matni** (saytdan avtomatik olinadi, «Теглар», «Мавзуга доир» va boshqa sayt bloklarisiz).
-  Instagram izohi 2200 belgigacha — uzun matn qisqartiriladi.
-- Qo'lda yuborilgan rasmda: izohning **birinchi qatori — sarlavha**, keyingi qatorlar — Instagram uchun to'liq matn.
-- Sozlash (Railway): `META_PAGE_ID`, `META_PAGE_TOKEN` (sahifaning uzoq muddatli tokeni).
-- Instagram: `META_IG_TOKEN` — Instagram'ning o'z tokeni (ilova paneli → Instagram API → «API setup with Instagram login»
-  → Generate token). Bunda Instagram Facebook sahifaga ulanishi shart emas. Token 60 kun yashaydi,
-  bot uni haftada bir o'zi yangilaydi. `META_IG_TOKEN` bo'lmasa — sahifaga ulangan Instagram ishlatiladi.
-- Instagram asosiy sahifaga ulanmasa — boshqa (portfelsiz) sahifangizga ulang va `META_IG_PAGE_ID`, `META_IG_PAGE_TOKEN` qo'ying
-  (token: Graph API Explorer → `me/accounts` → o'sha sahifaning access_token).
-- Tekshirish: `/meta`; maqoladan qanday matn olinishini ko'rish: `/matn https://namanganliklar.uz/news/123`
-
-### 🔑 Token muddatsiz bo'lishi uchun (tavsiya)
-Railway'ga bir marta qo'shing: `META_APP_ID` va `META_APP_SECRET`
-(developers.facebook.com → ilova → **Настройки приложения → Основное**: «ID приложения» va «Секрет приложения» → «Показать»).
-Keyin token kerak bo'lganda: Graph API Explorer → **Generate Access Token** (Namanganliklar.Uz, Namangam, Instagram belgilangan)
-→ tokenni nusxalab botga `/token EAAB...` yuboring. Bot uni o'zi uzaytiradi, muddatsiz sahifa tokenlarini oladi va saqlaydi —
-Extend qilish ham, Railway'ni o'zgartirish ham shart emas. `/meta` token muddatini ko'rsatadi («♾ muddatsiz»).
-Token ishlamay qolsa (parol o'zgarsa, ilova ruxsati olib tashlansa) — bot adminlarga o'zi xabar beradi.
-
-## 🎬 Video: Telegram → Facebook va Instagram
-Botga kanal postining havolasini (`https://t.me/Namanganliklar_uz/1234`) yuboring yoki videoni forward qiling.
-- Tik (9:16) video → Facebook **Reels**, yotiq (16:9) → Facebook **oddiy video**; Instagram'ga har doim **Reels**
-- Instagram: izoh — videoning o'z izohi, o'zgarishsiz
-- **Facebook:** videodagi bo'sh joylar/shablon avtomatik qirqiladi (masalan tik ramkaga solingan yotiq video → yotiq oddiy video),
-  izoh oxiriga hashtaglar qo'shiladi: `#Namangan #Namanganliklar #tezkor #Yangiliklar #news` (o'zgartirish: `FB_HASHTAGS`)
-- Chegara: 3 daqiqagacha. **Asl sifat (HD, 250 MB gacha):** Railway'ga `TG_API_ID` va `TG_API_HASH` qo'shing
-  (https://my.telegram.org → API development tools) va kanal postining havolasini yuboring — bot videoni kanaldan asl
-  sifatda oladi. Bular bo'lmasa — Telegram nusxasi, 20 MB gacha. Bot kanalda admin bo'lishi kerak
-- Video 720p dan past bo'lsa bot ogohlantiradi: Facebook past sifatli videoni kam ko'rsatadi
-- Joylangan joylar ✅ bilan belgilanadi, qayta bosilsa «avval joylangan» deydi
-
-## 🌐 Saytdagi yangi maqolalar (avtomatik)
-Bot namanganliklar.uz ni har 90 soniyada tekshiradi. Yangi maqola chiqsa — sarlavha va rasmdan tayyor yangilik
-rasmini yasab **adminlarga** yuboradi (izohida maqola havolasi bilan). Kanalga faqat «📤 Kanalga yuborish»
-bosilgandan keyin chiqadi.
-- `/sayt` — holat, `/sayt off` — o'chirish, `/sayt on` — yoqish
-- Qo'lda yuborilgan rasmda ham havola bo'lishi mumkin: izoh oxiriga maqola manzilini yozing
-- Sozlamalar: `SITE_URL` (standart https://namanganliklar.uz), `SITE_POLL_SEC` (90),
-  `SITE_IMAGE_SIZE` — rasm papkasi (standart `800x450` — saytdagi eng katta nusxa)
+## 📰 Yangilik rasmi, sayt kuzatuvi, Facebook/Instagram, video
+Bu funksiyalar **@Hayol_bot**'ga (repo `yangiliklar-bot`, `ng/` papkasi) ko'chirildi. Bu botga admin rasm/video yuborsa, shu haqda eslatma qaytadi.
 
 ## Majburiy obuna
 Bot faqat **@Namanganliklar_uz** kanaliga obuna bo'lganlar uchun ishlaydi (adminlar tekshirilmaydi).
