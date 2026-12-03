@@ -104,7 +104,84 @@ def _tokens() -> list[str]:
         if st.get("src") == hashlib.sha256(v.encode()).hexdigest() and st.get("tok"):
             v = st["tok"]
         out.append(v)
+    for t in _oauth_tokens().values():  # /ig_ulash orqali ulangan akkauntlar
+        if t.get("tok") and t["tok"] not in out:
+            out.append(t["tok"])
     return out
+
+
+# ---------- /ig_ulash: tokenni Meta sahifasisiz, havola orqali olish ----------
+KV_OAUTH = "igflow_oauth_tokens"          # {ig_user_id: {"tok", "name", "at"}}
+APP_ID = os.getenv("IGFLOW_APP_ID", "").strip()   # «ID приложения Instagram»
+OAUTH_PATH = "/ig/oauth"
+OAUTH_SCOPES = "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments"
+
+
+def _oauth_tokens() -> dict:
+    try:
+        v = json.loads(db.kv_get(KV_OAUTH) or "{}")
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_oauth(d: dict):
+    db.kv_set(KV_OAUTH, json.dumps(d, ensure_ascii=False))
+
+
+def _redirect_uri() -> str:
+    domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    return f"https://{domain}{OAUTH_PATH}" if domain else ""
+
+
+async def _oauth_cb(request: web.Request) -> web.Response:
+    """Instagram ruxsatdan keyin shu yerga qaytaradi: code -> qisqa token -> 60 kunlik token."""
+    def page(msg, ok=False):
+        color = "#1a7f37" if ok else "#c62828"
+        return web.Response(content_type="text/html", text=(
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<body style='font-family:sans-serif;padding:24px;text-align:center'>"
+            f"<h2 style='color:{color}'>{html.escape(msg)}</h2><p>Telegram botga qayting.</p></body>"))
+    q = request.query
+    if q.get("error"):
+        return page(f"Ruxsat berilmadi: {q.get('error_description') or q.get('error')}")
+    code, state = q.get("code", ""), q.get("state", "")
+    if not code or not state or state != (db.kv_get("igflow_oauth_state") or "-"):
+        return page("Havola eskirgan. Botda /ig_ulash ni qaytadan bosing.")
+    if not (APP_ID and APP_SECRET):
+        return page("Railway'da IGFLOW_APP_ID yoki IGFLOW_APP_SECRET yo'q.")
+    try:
+        async with aiohttp.ClientSession(timeout=_TIMEOUT) as s:
+            async with s.post("https://api.instagram.com/oauth/access_token", data={
+                    "client_id": APP_ID, "client_secret": APP_SECRET, "grant_type": "authorization_code",
+                    "redirect_uri": _redirect_uri(), "code": code.split("#")[0]}) as r:
+                d = await r.json(content_type=None)
+            short = (d or {}).get("access_token") or ((d or {}).get("data") or [{}])[0].get("access_token")
+            if not short:
+                raise IgError(str((d or {}).get("error_message") or d)[:200])
+            async with s.get("https://graph.instagram.com/access_token", params={
+                    "grant_type": "ig_exchange_token", "client_secret": APP_SECRET, "access_token": short}) as r:
+                d2 = await r.json(content_type=None)
+            tok = (d2 or {}).get("access_token")
+            if not tok:
+                raise IgError(str((d2 or {}).get("error") or d2)[:200])
+            uid, name = await _whoami(s, tok)
+    except Exception as e:
+        log.warning("igflow oauth: %s", e)
+        return page(f"Token olinmadi: {e}")
+    d = _oauth_tokens()
+    d[uid] = {"tok": tok, "name": name, "at": time.time()}
+    _save_oauth(d)
+    db.kv_set("igflow_oauth_state", "")
+    _acc_token[uid], _acc_name[uid] = tok, name
+    if _bot:
+        for a in ADMIN_IDS:
+            try:
+                await _bot.send_message(a, f"✅ Instagram @{html.escape(name)} ulandi — avtojavob ishlaydi (token 60 kunlik, "
+                                           "bot o'zi yangilab turadi).\nTekshirish: /igflow")
+            except Exception:
+                pass
+    return page(f"✅ @{name} ulandi!", ok=True)
 
 
 async def refresh_tokens(force: bool = False) -> tuple[int, list[str]]:
@@ -135,6 +212,26 @@ async def refresh_tokens(force: bool = False) -> tuple[int, list[str]]:
                 continue
             db.kv_set(f"igflow_tok_{name}", json.dumps({"src": src, "tok": new, "at": time.time()}))
             done += 1
+        d = _oauth_tokens()
+        changed = False
+        for uid, t in d.items():
+            if not t.get("tok") or (not force and time.time() - float(t.get("at") or 0) < REFRESH_EVERY):
+                continue
+            try:
+                async with s.get("https://graph.instagram.com/refresh_access_token",
+                                 params={"grant_type": "ig_refresh_token", "access_token": t["tok"]}) as r:
+                    data = await r.json(content_type=None)
+                new = data.get("access_token") if isinstance(data, dict) else None
+                if not new:
+                    err = (data or {}).get("error", {}) if isinstance(data, dict) else {}
+                    raise IgError(f"{err.get('message') or data} (kod {err.get('code')})")
+                t["tok"], t["at"] = new, time.time()
+                changed = True
+                done += 1
+            except Exception as e:
+                errs.append(f"@{t.get('name') or uid}: {e} — /ig_ulash bilan qayta ulang")
+        if changed:
+            _save_oauth(d)
     if done:
         _acc_token.clear()   # ig_id -> token xaritasi qayta tuziladi
     return done, errs
@@ -691,6 +788,7 @@ async def _receive(request: web.Request) -> web.Response:
 def register(app: web.Application):
     app.router.add_get(PATH, _verify)
     app.router.add_post(PATH, _receive)
+    app.router.add_get(OAUTH_PATH, _oauth_cb)
     log.info("igflow webhook: %s (token: %d ta, imzo kaliti: %s, verify: %s)", PATH, len(_tokens()),
              bool(APP_SECRET), bool(VERIFY_TOKEN))
 
@@ -948,6 +1046,34 @@ async def cmd_default_reply(m: Message, command: CommandObject):
     mins = COMMENT_COOLDOWN // 60
     await m.answer(f"✅ Har bir izohga ochiq javob yoqildi ({n} ta variant). Bir odamga {mins} daqiqada bir marta "
                    "javob beriladi. Kalit so'zli qoidalar avvalgidek ishlaydi.")
+
+
+@router.message(Command("ig_ulash"))
+async def cmd_connect(m: Message):
+    """Instagram akkauntini havola orqali ulash (Meta sahifasidagi «Сгенерировать маркер» o'rniga)."""
+    if not APP_ID:
+        return await m.answer("Avval Railway'ga <b>IGFLOW_APP_ID</b> qo'shing — Meta → Instagram API sozlamasidagi "
+                              "«ID приложения Instagram» raqami.")
+    if not APP_SECRET:
+        return await m.answer("Railway'da <b>IGFLOW_APP_SECRET</b> yo'q («Секрет приложения Instagram»).")
+    if not _redirect_uri():
+        return await m.answer("RAILWAY_PUBLIC_DOMAIN topilmadi — Railway'da domen yoqilganini tekshiring.")
+    import secrets
+    from urllib.parse import urlencode
+    state = secrets.token_urlsafe(16)
+    db.kv_set("igflow_oauth_state", state)
+    url = "https://www.instagram.com/oauth/authorize?" + urlencode({
+        "client_id": APP_ID, "redirect_uri": _redirect_uri(), "response_type": "code",
+        "scope": OAUTH_SCOPES, "state": state, "force_reauth": "true"})
+    await m.answer(
+        "🔗 <b>Instagram akkauntini ulash</b>\n\n"
+        "1) Bir marta: Meta → Instagram API → «4. Настройте вход в Instagram от имени компании» → Настроить → "
+        f"«OAuth redirect URI» ga shuni qo'shing:\n<code>{_redirect_uri()}</code>\n\n"
+        "2) Quyidagi havolani <b>telefoningizda</b> oching (Instagram ilovasi o'rnatilgan bo'lsa qulay), "
+        "kerakli akkaunt bilan kiring va «Разрешить» ni bosing:\n"
+        f"<a href=\"{html.escape(url)}\">👉 Instagram'ga ulash</a>\n\n"
+        "Har bir akkaunt uchun /ig_ulash ni alohida bosing (havola bir marta ishlaydi).",
+        disable_web_page_preview=True)
 
 
 @router.message(Command("igflow"))
