@@ -1122,14 +1122,40 @@ async def cmd_fb_connect(m: Message, command: CommandObject):
             long_tok = (d or {}).get("access_token")
             if not long_tok:
                 raise IgError(((d or {}).get("error") or {}).get("message") or str(d)[:200])
+            fields = "id,name,access_token,instagram_business_account{id,username}"
             async with s.get(f"{FB_BASE}/me/accounts", params={
-                    "fields": "id,name,access_token,instagram_business_account{id,username}",
-                    "limit": "100", "access_token": long_tok}) as r:
+                    "fields": fields, "limit": "100", "access_token": long_tok}) as r:
                 acc = await r.json(content_type=None)
             if (acc or {}).get("error"):
                 raise IgError(acc["error"].get("message"))
+            found = list((acc or {}).get("data") or [])
+            # Biznes portfel (Business Manager) ichidagi sahifalar /me/accounts'da ko'rinmasligi mumkin
+            try:
+                async with s.get(f"{FB_BASE}/me/businesses", params={
+                        "fields": "id,name", "limit": "50", "access_token": long_tok}) as r:
+                    biz = await r.json(content_type=None)
+                for b in (biz or {}).get("data") or []:
+                    for edge in ("owned_pages", "client_pages"):
+                        async with s.get(f"{FB_BASE}/{b['id']}/{edge}", params={
+                                "fields": fields, "limit": "100", "access_token": long_tok}) as r:
+                            bp = await r.json(content_type=None)
+                        found += (bp or {}).get("data") or []
+            except Exception as e:
+                log.info("fb_ulash: biznes sahifalari: %s", e)
+            seen_pages, all_names = set(), []
             pages, lines = _fb_pages(), []
-            for p in (acc or {}).get("data") or []:
+            for p in found:
+                if p.get("id") in seen_pages:
+                    continue
+                seen_pages.add(p.get("id"))
+                all_names.append(p.get("name") or p.get("id"))
+                if not p.get("access_token"):  # biznes ro'yxatida token bo'lmasa — sahifadan so'raymiz
+                    try:
+                        async with s.get(f"{FB_BASE}/{p['id']}", params={
+                                "fields": fields, "access_token": long_tok}) as r:
+                            p = {**p, **(await r.json(content_type=None) or {})}
+                    except Exception:
+                        pass
                 ig = p.get("instagram_business_account") or {}
                 if not ig.get("id") or not p.get("access_token"):
                     continue
@@ -1148,8 +1174,14 @@ async def cmd_fb_connect(m: Message, command: CommandObject):
     except Exception as e:
         return await note.edit_text(f"❌ Ulanmadi: {html.escape(str(e))[:300]}")
     if not lines:
-        return await note.edit_text("⚠️ Instagram akkauntiga bog'langan Facebook sahifa topilmadi. Token olayotganda "
-                                    "sahifalar va Instagram akkauntlarini belgilaganingizni tekshiring.")
+        seen = ", ".join(html.escape(str(x)) for x in all_names[:10]) or "hech biri"
+        return await note.edit_text(
+            "⚠️ Instagram akkauntiga bog'langan Facebook sahifa topilmadi.\n"
+            f"Token ko'rgan sahifalar: {seen}\n\n"
+            "• Sahifa umuman ko'rinmasa: Graph Explorer'da «Generate Access Token» → «Изменить настройки» → "
+            "<b>barcha sahifalarni</b> va <b>Instagram akkauntlarini</b> belgilang.\n"
+            "• Sahifa ko'rinsa-yu Instagram yo'q bo'lsa: Instagram akkaunt shu Facebook sahifaga ulanmagan "
+            "(Instagram → Настройки → Центр аккаунтов yoki sahifa sozlamalari → Связанные аккаунты).")
     db.kv_set(KV_FB, json.dumps(pages, ensure_ascii=False))
     _acc_token.clear()
     await note.edit_text("✅ Facebook orqali ulandi:\n" + "\n".join(lines) +
