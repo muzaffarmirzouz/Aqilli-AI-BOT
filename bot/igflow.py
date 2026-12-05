@@ -1064,7 +1064,7 @@ async def cmd_connect(m: Message):
     db.kv_set("igflow_oauth_state", state)
     url = "https://www.instagram.com/oauth/authorize?" + urlencode({
         "client_id": APP_ID, "redirect_uri": _redirect_uri(), "response_type": "code",
-        "scope": OAUTH_SCOPES, "state": state, "force_reauth": "true"})
+        "scope": OAUTH_SCOPES, "state": state})
     await m.answer(
         "🔗 <b>Instagram akkauntini ulash</b>\n\n"
         "1) Bir marta: Meta → Instagram API → «4. Настройте вход в Instagram от имени компании» → Настроить → "
