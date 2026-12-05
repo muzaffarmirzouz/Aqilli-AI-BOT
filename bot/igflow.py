@@ -46,6 +46,10 @@ VER = os.getenv("META_API_VERSION", "v21.0").strip()
 BASE = f"https://graph.instagram.com/{VER}"
 PATH = "/ig/webhook"
 APP_SECRET = os.getenv("IGFLOW_APP_SECRET", "").strip()
+# Facebook orqali ulash (/fb_ulash): Facebook ilovasining ID va sekreti (Meta → Настройки → Основное)
+FB_BASE = f"https://graph.facebook.com/{VER}"
+FB_APP_ID = (os.getenv("IGFLOW_FB_APP_ID") or os.getenv("META_APP_ID") or "").strip()
+FB_APP_SECRET = (os.getenv("IGFLOW_FB_APP_SECRET") or os.getenv("META_APP_SECRET") or "").strip()
 VERIFY_TOKEN = os.getenv("IGFLOW_VERIFY_TOKEN", "").strip()
 COOLDOWN = int(os.getenv("IGFLOW_COOLDOWN_MIN", "60") or 60) * 60
 DEFAULT_DM_COOLDOWN = 12 * 3600  # umumiy avtojavob: bir odamga 12 soatda bir marta
@@ -107,7 +111,28 @@ def _tokens() -> list[str]:
     for t in _oauth_tokens().values():  # /ig_ulash orqali ulangan akkauntlar
         if t.get("tok") and t["tok"] not in out:
             out.append(t["tok"])
+    for ig, p in _fb_pages().items():   # /fb_ulash orqali (Facebook sahifa tokeni)
+        out.append(f"fb:{p['page_id']}:{ig}:{p['tok']}")
     return out
+
+
+KV_FB = "igflow_fb_pages"               # {ig_id: {"page_id", "page", "name", "tok"}}
+
+
+def _fb_pages() -> dict:
+    try:
+        v = json.loads(db.kv_get(KV_FB) or "{}")
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def _fb_parts(token: str):
+    """'fb:<page_id>:<ig_id>:<page_token>' -> (page_id, ig_id, page_token) yoki None."""
+    if not token.startswith("fb:"):
+        return None
+    _, page_id, ig_id, raw = token.split(":", 3)
+    return page_id, ig_id, raw
 
 
 # ---------- /ig_ulash: tokenni Meta sahifasisiz, havola orqali olish ----------
@@ -257,9 +282,20 @@ _RETRY_WAIT = (5, 15)  # qayta urinishlar orasidagi kutish (soniya)
 
 
 async def _graph(session, method: str, path: str, token: str, **kw):
+    base = BASE
+    fb = _fb_parts(token)
+    if fb:  # Facebook sahifa tokeni: graph.facebook.com, «me/…» -> IG akkaunt, «…/messages» -> sahifa
+        page_id, ig_id, token = fb
+        base = FB_BASE
+        if path == "me":
+            path = ig_id
+        elif path.startswith("me/"):
+            path = ig_id + path[2:]
+        elif path == f"{ig_id}/messages":
+            path = f"{page_id}/messages"
     kw.setdefault("params", {})["access_token"] = token
     for attempt in range(len(_RETRY_WAIT) + 1):
-        async with session.request(method, f"{BASE}/{path}", **kw) as r:
+        async with session.request(method, f"{base}/{path}", **kw) as r:
             data = await r.json(content_type=None)
         if not (isinstance(data, dict) and data.get("error")):
             return data
@@ -274,6 +310,9 @@ async def _graph(session, method: str, path: str, token: str, **kw):
 
 
 async def _whoami(session, token: str) -> tuple[str, str]:
+    if _fb_parts(token):
+        me = await _graph(session, "GET", "me", token, params={"fields": "id,username"})
+        return str(me.get("id")), str(me.get("username") or "")
     me = await _graph(session, "GET", "me", token, params={"fields": "user_id,username"})
     return str(me.get("user_id") or me.get("id")), str(me.get("username") or "")
 
@@ -755,10 +794,12 @@ async def handle_payload(payload: dict):
 # ---------- webhook (aiohttp) ----------
 
 def _signature_ok(raw: bytes, header: str) -> bool:
-    if not APP_SECRET:
-        return False
-    exp = "sha256=" + hmac.new(APP_SECRET.encode(), raw, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(header.encode(), exp.encode())
+    """Instagram-login (IGFLOW_APP_SECRET) yoki Facebook-login (META_APP_SECRET) ilovasining imzosi."""
+    for secret in {APP_SECRET, FB_APP_SECRET} - {""}:
+        exp = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(header.encode(), exp.encode()):
+            return True
+    return False
 
 
 async def _verify(request: web.Request) -> web.Response:
@@ -773,7 +814,7 @@ async def _verify(request: web.Request) -> web.Response:
 
 async def _receive(request: web.Request) -> web.Response:
     raw = await request.read()
-    if not APP_SECRET:
+    if not (APP_SECRET or FB_APP_SECRET):
         return web.Response(status=503, text="IGFLOW_APP_SECRET o'rnatilmagan")
     if not _signature_ok(raw, request.headers.get("X-Hub-Signature-256", "")):
         return web.Response(status=403, text="bad signature")
@@ -1046,6 +1087,74 @@ async def cmd_default_reply(m: Message, command: CommandObject):
     mins = COMMENT_COOLDOWN // 60
     await m.answer(f"✅ Har bir izohga ochiq javob yoqildi ({n} ta variant). Bir odamga {mins} daqiqada bir marta "
                    "javob beriladi. Kalit so'zli qoidalar avvalgidek ishlaydi.")
+
+
+@router.message(Command("fb_ulash"))
+async def cmd_fb_connect(m: Message, command: CommandObject):
+    """Instagram'ni Facebook orqali ulash: Graph API Explorer'dagi foydalanuvchi tokeni -> doimiy sahifa tokenlari."""
+    user_tok = (command.args or "").strip()
+    try:
+        await m.delete()  # token chatda qolmasin
+    except Exception:
+        pass
+    if not user_tok:
+        return await m.answer(
+            "📘 <b>Instagram'ni Facebook orqali ulash</b>\n\n"
+            "1) developers.facebook.com/tools/explorer ni oching\n"
+            "2) «Meta App»: <b>namanganliklar</b> ilovangizni tanlang\n"
+            "3) «User or Page»: <b>User Token</b>\n"
+            "4) «Permissions» ga qo'shing: <code>pages_show_list, pages_read_engagement, pages_manage_metadata, "
+            "business_management, instagram_basic, instagram_manage_comments, instagram_manage_messages</code>\n"
+            "5) <b>Generate Access Token</b> → Facebook bilan kiring → sahifalaringiz va Instagram akkauntlarini belgilang\n"
+            "6) Chiqqan tokenni nusxalab, botga yozing:\n<code>/fb_ulash TOKEN</code>\n\n"
+            "(Xabaringiz darhol o'chiriladi. Railway'da META_APP_ID va META_APP_SECRET bo'lishi kerak.)",
+            disable_web_page_preview=True)
+    if not (FB_APP_ID and FB_APP_SECRET):
+        return await m.answer("❌ Railway'da <b>META_APP_ID</b> va <b>META_APP_SECRET</b> yo'q — Meta → ilova → "
+                              "Настройки → Основное: «ID приложения» va «Секрет приложения».")
+    note = await m.answer("⏳ Ulanmoqda...")
+    try:
+        async with aiohttp.ClientSession(timeout=_TIMEOUT) as s:
+            async with s.get(f"{FB_BASE}/oauth/access_token", params={
+                    "grant_type": "fb_exchange_token", "client_id": FB_APP_ID,
+                    "client_secret": FB_APP_SECRET, "fb_exchange_token": user_tok}) as r:
+                d = await r.json(content_type=None)
+            long_tok = (d or {}).get("access_token")
+            if not long_tok:
+                raise IgError(((d or {}).get("error") or {}).get("message") or str(d)[:200])
+            async with s.get(f"{FB_BASE}/me/accounts", params={
+                    "fields": "id,name,access_token,instagram_business_account{id,username}",
+                    "limit": "100", "access_token": long_tok}) as r:
+                acc = await r.json(content_type=None)
+            if (acc or {}).get("error"):
+                raise IgError(acc["error"].get("message"))
+            pages, lines = _fb_pages(), []
+            for p in (acc or {}).get("data") or []:
+                ig = p.get("instagram_business_account") or {}
+                if not ig.get("id") or not p.get("access_token"):
+                    continue
+                pages[str(ig["id"])] = {"page_id": str(p["id"]), "page": p.get("name") or "",
+                                        "name": ig.get("username") or "", "tok": p["access_token"]}
+                sub = "✅"
+                try:  # sahifani ilovaga obuna qilish (Instagram webhook'lari kelishi uchun)
+                    async with s.post(f"{FB_BASE}/{p['id']}/subscribed_apps", params={
+                            "subscribed_fields": "feed,messages", "access_token": p["access_token"]}) as r:
+                        sd = await r.json(content_type=None)
+                    if not (sd or {}).get("success"):
+                        sub = "⚠️ webhook obunasi: " + str(((sd or {}).get("error") or {}).get("message") or sd)[:80]
+                except Exception as e:
+                    sub = f"⚠️ webhook obunasi: {e}"
+                lines.append(f"• @{html.escape(ig.get('username') or '')} ← {html.escape(p.get('name') or '')} {sub}")
+    except Exception as e:
+        return await note.edit_text(f"❌ Ulanmadi: {html.escape(str(e))[:300]}")
+    if not lines:
+        return await note.edit_text("⚠️ Instagram akkauntiga bog'langan Facebook sahifa topilmadi. Token olayotganda "
+                                    "sahifalar va Instagram akkauntlarini belgilaganingizni tekshiring.")
+    db.kv_set(KV_FB, json.dumps(pages, ensure_ascii=False))
+    _acc_token.clear()
+    await note.edit_text("✅ Facebook orqali ulandi:\n" + "\n".join(lines) +
+                         "\n\nSahifa tokenlari muddatsiz. Endi Railway'dagi eski IGFLOW_TOKEN, IGFLOW_TOKEN_2 ni "
+                         "o'chirib qo'ying.\nTekshirish: /igflow")
 
 
 @router.message(Command("ig_ulash"))
