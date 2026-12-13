@@ -84,6 +84,10 @@ class IgError(Exception):
     pass
 
 
+class NoToken(IgError):
+    """Webhook botga ulanmagan akkaunt uchun keldi — jim o'tkazib yuboriladi."""
+
+
 # ---------- tokenlar ----------
 
 _ENV_TOKENS = ("IGFLOW_TOKEN", "IGFLOW_TOKEN_2", "IGFLOW_TOKEN_3")
@@ -354,7 +358,7 @@ async def _token_for(session, ig_id: str) -> str:
         return _acc_token[ig_id]
     if len(toks) == 1:   # bitta akkaunt — shubha yo'q
         return toks[0]
-    raise IgError(f"ID {ig_id} akkaunt uchun token topilmadi (IGFLOW_TOKEN* ni tekshiring)")
+    raise NoToken(f"ID {ig_id} akkaunt uchun token topilmadi (IGFLOW_TOKEN* ni tekshiring)")
 
 
 # ---------- qoidalar ----------
@@ -736,7 +740,11 @@ async def _on_comment(ig_id: str, v: dict):
         return
     await asyncio.sleep(3)  # Instagram izohni to'liq saqlab ulgursin (darhol javob ko'pincha «kod 2» beradi)
     async with aiohttp.ClientSession(timeout=_TIMEOUT) as s:
-        token = await _token_for(s, ig_id)
+        try:
+            token = await _token_for(s, ig_id)
+        except NoToken as e:
+            log.info("igflow: izoh o'tkazildi — %s", e)
+            return
         if reply:
             try:
                 await _reply_comment(s, token, cid, reply)
@@ -788,6 +796,8 @@ async def _on_dm(ig_id: str, ev: dict):
         try:
             token = await _token_for(s, ig_id)
             await _send_dm(s, token, ig_id, sender, reply)
+        except NoToken as e:
+            log.info("igflow: DM o'tkazildi — %s", e)
         except Exception as e:
             log.warning("igflow: DM javob: %s", e)
             await _alert(f"⚠️ Instagram DM'ga javob bermadi: {html.escape(str(e))[:200]}")
@@ -1295,7 +1305,7 @@ async def cmd_status(m: Message):
                     _acc_token[uid] = t
                 _acc_name[uid] = name
                 sub = await _subscribe(s, t)
-                lines.append(f"✅ Akkaunt {i}: @{html.escape(name)} {sub}".rstrip())
+                lines.append(f"✅ Akkaunt {i}: @{html.escape(name)} <code>{uid}</code> {sub}".rstrip())
             except Exception as e:
                 lines.append(f"❌ Akkaunt {i}: {html.escape(str(e))[:150]}")
     await m.answer("\n".join(lines))
