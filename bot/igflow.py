@@ -191,6 +191,8 @@ async def _oauth_cb(request: web.Request) -> web.Response:
             if not tok:
                 raise IgError(str((d2 or {}).get("error") or d2)[:200])
             uid, name = await _whoami(s, tok)
+            sub = await _subscribe(s, tok)
+            log.info("igflow oauth: @%s %s", name, sub)
     except Exception as e:
         log.warning("igflow oauth: %s", e)
         return page(f"Token olinmadi: {e}")
@@ -315,6 +317,21 @@ async def _whoami(session, token: str) -> tuple[str, str]:
         return str(me.get("id")), str(me.get("username") or "")
     me = await _graph(session, "GET", "me", token, params={"fields": "user_id,username"})
     return str(me.get("user_id") or me.get("id")), str(me.get("username") or "")
+
+
+async def _subscribe(session, token: str) -> str:
+    """Instagram-login akkauntini webhook'ka obuna qiladi (izoh va DM'lar botga kelishi uchun)."""
+    if _fb_parts(token):
+        return ""
+    try:
+        async with session.post(f"{BASE}/me/subscribed_apps", params={
+                "subscribed_fields": "comments,messages", "access_token": token}) as r:
+            d = await r.json(content_type=None)
+        if (d or {}).get("success"):
+            return "📡 webhook ✅"
+        return "📡 webhook ❌ " + str(((d or {}).get("error") or {}).get("message") or d)[:120]
+    except Exception as e:
+        return f"📡 webhook ❌ {e}"
 
 
 async def _token_for(session, ig_id: str) -> str:
@@ -1277,7 +1294,8 @@ async def cmd_status(m: Message):
                 if uid not in _acc_token or (_fb_parts(_acc_token[uid]) and not _fb_parts(t)):
                     _acc_token[uid] = t
                 _acc_name[uid] = name
-                lines.append(f"✅ Akkaunt {i}: @{html.escape(name)}")
+                sub = await _subscribe(s, t)
+                lines.append(f"✅ Akkaunt {i}: @{html.escape(name)} {sub}".rstrip())
             except Exception as e:
                 lines.append(f"❌ Akkaunt {i}: {html.escape(str(e))[:150]}")
     await m.answer("\n".join(lines))
