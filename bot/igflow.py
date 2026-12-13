@@ -328,7 +328,10 @@ async def _token_for(session, ig_id: str) -> str:
         except Exception as e:
             log.warning("igflow: tokenni tanib bo'lmadi: %s", e)
             continue
-        _acc_token[uid] = t
+        # Instagram-login tokeni (eski, ishlagan yo'l) Facebook sahifa tokenidan ustun:
+        # webhook'lar Instagram-login obunasidan keladi, sahifa tokeni ularga javob bera olmaydi (#10 / kod 100).
+        if uid not in _acc_token or (_fb_parts(_acc_token[uid]) and not _fb_parts(t)):
+            _acc_token[uid] = t
         _acc_name[uid] = name
     if ig_id in _acc_token:
         return _acc_token[ig_id]
@@ -1271,7 +1274,9 @@ async def cmd_status(m: Message):
         for i, t in enumerate(toks, 1):
             try:
                 uid, name = await _whoami(s, t)
-                _acc_token[uid], _acc_name[uid] = t, name
+                if uid not in _acc_token or (_fb_parts(_acc_token[uid]) and not _fb_parts(t)):
+                    _acc_token[uid] = t
+                _acc_name[uid] = name
                 lines.append(f"✅ Akkaunt {i}: @{html.escape(name)}")
             except Exception as e:
                 lines.append(f"❌ Akkaunt {i}: {html.escape(str(e))[:150]}")
