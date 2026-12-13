@@ -1089,6 +1089,46 @@ async def cmd_default_reply(m: Message, command: CommandObject):
                    "javob beriladi. Kalit so'zli qoidalar avvalgidek ishlaydi.")
 
 
+@router.message(Command("fb_tekshir"))
+async def cmd_fb_check(m: Message):
+    """Facebook sahifa tokenlari diagnostikasi: qaysi ruxsatlar bor/yo'q (tokenlarning o'zi ko'rsatilmaydi)."""
+    pages = _fb_pages()
+    if not pages:
+        return await m.answer("Facebook orqali ulangan akkaunt yo'q. /fb_ulash")
+    if not (FB_APP_ID and FB_APP_SECRET):
+        return await m.answer("❌ META_APP_ID / META_APP_SECRET yo'q.")
+    need = {"instagram_manage_comments": "izohlarga javob", "instagram_manage_messages": "DM yuborish",
+            "pages_messaging": "sahifa orqali xabar", "pages_manage_metadata": "webhook obunasi",
+            "instagram_basic": "akkaunt ma'lumoti", "pages_show_list": "sahifalar ro'yxati"}
+    lines = []
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as s:
+        for ig_id, p in pages.items():
+            try:
+                async with s.get(f"{FB_BASE}/debug_token", params={
+                        "input_token": p.get("tok", ""), "access_token": f"{FB_APP_ID}|{FB_APP_SECRET}"}) as r:
+                    d = ((await r.json(content_type=None)) or {}).get("data") or {}
+                scopes = set(d.get("scopes") or []) | set(
+                    x for g in (d.get("granular_scopes") or []) for x in [g.get("scope")] if x)
+                exp = d.get("expires_at") or 0
+                lines.append(f"<b>@{html.escape(p.get('name') or ig_id)}</b> — token: "
+                             f"{'✅ yaroqli' if d.get('is_valid') else '❌ yaroqsiz'}"
+                             f"{'' if not exp else ', muddati tugaydi'}")
+                for k, why in need.items():
+                    lines.append(f"   {'✅' if k in scopes else '❌'} {k} ({why})")
+                if d.get("error"):
+                    lines.append(f"   ⚠️ {html.escape(str(d['error'])[:150])}")
+                # sahifa ilovaga obuna bo'lganmi (webhook uchun)
+                async with s.get(f"{FB_BASE}/{p.get('page_id')}/subscribed_apps",
+                                 params={"access_token": p.get("tok", "")}) as r:
+                    sd = ((await r.json(content_type=None)) or {}).get("data") or []
+                fields = sorted({f for a in sd for f in (a.get("subscribed_fields") or [])})
+                lines.append(f"   📡 webhook obunasi: {', '.join(fields) or 'YO‘Q ❌'}")
+            except Exception as e:
+                lines.append(f"@{html.escape(p.get('name') or ig_id)}: ❌ {html.escape(str(e))[:150]}")
+    lines.append("\n❌ bo'lgani bor bo'lsa: /fb_ulash — Graph Explorer'da shu ruxsatlarni belgilab, yangi token oling.")
+    await m.answer("\n".join(lines))
+
+
 @router.message(Command("fb_ulash"))
 async def cmd_fb_connect(m: Message, command: CommandObject):
     """Instagram'ni Facebook orqali ulash: Graph API Explorer'dagi foydalanuvchi tokeni -> doimiy sahifa tokenlari."""
@@ -1104,7 +1144,7 @@ async def cmd_fb_connect(m: Message, command: CommandObject):
             "2) «Meta App»: <b>namanganliklar</b> ilovangizni tanlang\n"
             "3) «User or Page»: <b>User Token</b>\n"
             "4) «Permissions» ga qo'shing: <code>pages_show_list, pages_read_engagement, pages_manage_metadata, "
-            "business_management, instagram_basic, instagram_manage_comments, instagram_manage_messages</code>\n"
+            "business_management, pages_messaging, instagram_basic, instagram_manage_comments, instagram_manage_messages</code>\n"
             "5) <b>Generate Access Token</b> → Facebook bilan kiring → sahifalaringiz va Instagram akkauntlarini belgilang\n"
             "6) Chiqqan tokenni nusxalab, botga yozing:\n<code>/fb_ulash TOKEN</code>\n\n"
             "(Xabaringiz darhol o'chiriladi. Railway'da META_APP_ID va META_APP_SECRET bo'lishi kerak.)",
