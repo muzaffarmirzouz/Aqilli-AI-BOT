@@ -30,7 +30,7 @@ async def collect(region: str, d: date) -> dict:
     except Exception as e:
         log.warning("ob-havo %s: %s", region, e)
         w = None
-    rates = await sources.get_rates(d) or sources.last_known_rates()
+    rates = await sources.get_rates(d)  # faqat Markaziy bank; bo'lmasa {} — kurs ko'rsatilmaydi
     usd_date = rates.get("USD", {}).get("date", "")
     rates_for_d = usd_date == d.strftime("%d.%m.%Y")
     return {"rec": rec, "w": w, "rates": rates, "rates_for_d": rates_for_d}
@@ -259,6 +259,22 @@ async def notify_admins(bot: Bot, text: str):
         await _safe(lambda a=a: bot.send_message(a, text))
 
 
+RATES_ALERT_EVERY = 2 * 3600
+
+
+async def rates_alert(bot: Bot, where: str):
+    """Markaziy bank kursi yo'q — adminlarga ogohlantirish (2 soatda ko'pi bilan bir marta)."""
+    import time as _t
+    last = float(db.kv_get("rates_alert_at") or 0)
+    if _t.time() - last < RATES_ALERT_EVERY:
+        return
+    db.kv_set("rates_alert_at", str(_t.time()))
+    await notify_admins(bot, "❌ <b>Valyuta kursi ishlamayapti</b>\n"
+                             f"Markaziy bank kursi olinmadi ({html.escape(where)}). Kurs HECH KIMGA yuborilmadi — "
+                             "boshqa manbadan olinmaydi.\n\n"
+                             "Tekshiring: kompyuterdagi kurs skripti ishlayaptimi (kurs_holati.bat) va /kurs_tekshir.")
+
+
 async def precheck(bot: Bot):
     """Yuborishdan oldin: ertangi vaqtlar bormi va jadval tugashiga necha kun qolgan."""
     today = now().date()
@@ -427,6 +443,9 @@ async def send_item(bot: Bot, item: str, hhmm: str, users, chats) -> tuple[int, 
         return cache[region]
 
     rates_pack = await _rates_for(hhmm, today) if item == "kurs" else None
+    if item == "kurs" and not (rates_pack and rates_pack[1]):
+        await rates_alert(bot, f"{hhmm} dagi kunlik kurs xabari")
+        return 0, 0, set()   # MB kursi yo'q — kurs xabari umuman yuborilmaydi
     ustyle = bot_style()
     uploaded: dict[str, str | None] = {}  # hudud -> Telegram file_id (qayta yuklamaslik uchun)
 
@@ -539,6 +558,13 @@ async def scheduler(bot: Bot):
             await run_minute(bot, m.strftime("%H:%M"))
             db.kv_set("sched_last", m.isoformat())
             m += timedelta(minutes=1)
+
+        if n.minute % 30 == 0 and 7 <= n.hour <= 22:   # har 30 daqiqada: MB kursi bormi?
+            try:
+                if not await sources.get_rates(today):
+                    await rates_alert(bot, "muntazam tekshiruv")
+            except Exception as e:
+                log.warning("kurs tekshiruvi: %s", e)
 
         nxt = n + timedelta(minutes=1)
         await asyncio.sleep(max(1, (nxt - now()).total_seconds() + 1))

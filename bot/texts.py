@@ -108,6 +108,6 @@ def evening_digest(region: str, d: date, rec, w, r, rates_for_tomorrow: bool) ->
     return (
         f"🌙 <b>Ertangi kun — {dstr(d)}</b>\n\n"
         + prayer_block(region, d, rec) + "\n\n"
-        + weather_day(region, d, w) + "\n\n"
-        + rates_block(r, title)
+        + weather_day(region, d, w)
+        + ("\n\n" + rates_block(r, title) if r else "")   # MB kursi bo'lmasa — kurs umuman ko'rsatilmaydi
     )

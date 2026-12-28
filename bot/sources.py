@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import aiohttp
 
@@ -280,41 +280,48 @@ def last_known_rates() -> dict:
     try:
         import json
         v = db.kv_get("rates_last")
-        return json.loads(v) if v else {}
+        out = json.loads(v) if v else {}
+        return out if _is_cbu(out) else {}
     except Exception:
         return {}
 
 
+def _is_cbu(out: dict) -> bool:
+    """Faqat Markaziy bank kursi: xalqaro/boshqa manbadan kelgani rad etiladi."""
+    return bool(out) and "USD" in out and all(not v.get("src") for v in out.values())
+
+
 async def get_rates(d: date | None = None, fallback_last: bool = False) -> dict:
-    """CBU kursi. d berilsa — shu sanaga belgilangan kurs (e'lon qilingan bo'lsa).
-    cbu.uz ishlamasa — cbu.uz umumiy ro'yxati, keyin nbu.uz (faqat bugungi kun uchun).
-    fallback_last=True bo'lsa va hech biri javob bermasa — oxirgi ma'lum kurs qaytadi."""
+    """FAQAT O'zR Markaziy banki kursi. Boshqa manba (nbu.uz, xalqaro saytlar) ISHLATILMAYDI.
+    Manbalar: 1) O'zbekistondagi kompyuter cbu.uz'dan olib yuborgan kurs, 2) cbu.uz to'g'ridan-to'g'ri.
+    MB yangi kurs e'lon qilmagan kunlarda (dam olish) — MB'ning oxirgi e'lon qilgan kursi (3 kungacha).
+    Hech biri bo'lmasa — {} qaytadi: kurs HECH KIMGA ko'rsatilmaydi."""
+    from . import kurs_push
     today = _today_tz()
-    ds = (d or today).isoformat()
+    dd = d or today
+    ds = dd.isoformat()
     key = f"r:{ds}"
     hit = _cache.get(key)
-    from . import kurs_push
-    pushed = kurs_push.get(ds, kurs_push.FRESH_SEC)
-    hit_intl = bool(hit and any(v.get("src") == "xalqaro" for v in (hit[1] or {}).values()))
-    if hit and time.time() - hit[0] < (1200 if hit[1] else 90) and not (pushed and hit_intl):
-        out = hit[1]
-    elif pushed:
-        # O'zbekistondagi kompyuter yaqinda yuborgan MB kursi — cbu.uz'ga urinib o'tirmaymiz
-        out = kurs_push.get(ds)
-        _cache[key] = (time.time(), out)
-        if out and ds == today.isoformat():
-            _remember(out)
-    else:
-        out = {c: v for c, v in await asyncio.gather(*(_cbu_rate(c, ds) for c in CCYS)) if v}
+    if hit and time.time() - hit[0] < (600 if hit[1] else 90) and (not hit[1] or _is_cbu(hit[1])):
+        return hit[1]
+    out = kurs_push.get(ds)                       # kompyuterdan kelgan, aynan shu sana uchun MB kursi
+    if not _is_cbu(out) and dd <= today:
+        got = {c: v for c, v in await asyncio.gather(*(_cbu_rate(c, ds) for c in CCYS)) if v}
+        out = got if _is_cbu(got) else {}
         if not out:
-            out = kurs_push.get(ds)  # kompyuterdan kelgan (eskiroq bo'lsa ham) MB kursi
-        if not out and ds == today.isoformat():
-            out = await _cbu_all() or await _nbu_rates() or await _intl_rates()
-        _cache[key] = (time.time(), out)   # bo'sh natija 90 soniya eslab qolinadi (bot qotib qolmasligi uchun)
-        if out and ds == today.isoformat():
-            _remember(out)
-    if not out and fallback_last:
-        return last_known_rates()
+            allr = await _cbu_all()               # cbu.uz umumiy ro'yxati (eng so'nggi MB kursi)
+            try:
+                okd = datetime.strptime(allr.get("USD", {}).get("date", ""), "%d.%m.%Y").date() <= dd
+            except Exception:
+                okd = False
+            out = allr if (_is_cbu(allr) and okd) else {}
+    if not _is_cbu(out):
+        out = kurs_push.latest(ds)                # MB'ning shu sanagacha oxirgi e'lon qilgan kursi
+    if not _is_cbu(out):
+        out = {}
+    _cache[key] = (time.time(), out)
+    if out and dd == today:
+        _remember(out)
     return out
 
 
@@ -325,8 +332,6 @@ async def diagnose_rates() -> str:
     checks = (
         ("cbu.uz (sana bo'yicha)", f"https://cbu.uz/uz/arkhiv-kursov-valyut/json/USD/{ds}/"),
         ("cbu.uz (umumiy)", "https://cbu.uz/uz/arkhiv-kursov-valyut/json/"),
-        ("nbu.uz (zaxira)", "https://nbu.uz/en/exchange-rates/json/"),
-        *((f"{n} (xalqaro)", u) for n, u in _INTL),
     )
     for name, url in checks:
         t = time.time()
@@ -338,6 +343,9 @@ async def diagnose_rates() -> str:
             lines.append(f"❌ {name} — {type(e).__name__}: {str(e)[:120]}")
     from . import kurs_push
     lines.append(kurs_push.status())
+    cur = await get_rates()
+    lines.append("\n✅ Botdagi bugungi MB kursi: " + (f"1 USD = {cur['USD']['rate']} ({cur['USD'].get('date', '')})"
+                 if cur.get("USD") else "YO'Q — kurs hech kimga yuborilmayapti"))
     last = last_known_rates().get("USD")
     lines.append(f"\n🗂 Oxirgi saqlangan kurs: " + (f"1 USD = {last['rate']} ({last.get('date', '')})" if last else "yo'q"))
     return "\n".join(lines)

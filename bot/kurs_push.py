@@ -74,6 +74,24 @@ def get(iso: str, max_age: int | None = None) -> dict:
     return j.get("rates") or {}
 
 
+def latest(iso: str, max_days: int = 3) -> dict:
+    """Shu sanagacha (shu sana ham) Markaziy bank e'lon qilgan eng so'nggi kurs (kompyuterdan kelgan).
+    MB dam olish kunlari yangi kurs e'lon qilmaydi — oxirgi e'lon qilingani amal qiladi."""
+    try:
+        from datetime import date as _d
+        rows = db._con.execute("SELECT k, v FROM kv WHERE k LIKE 'rates_push:%' AND k <= ? "
+                               "ORDER BY k DESC LIMIT 1", (f"rates_push:{iso}",)).fetchall()
+        if not rows:
+            return {}
+        k_iso = rows[0][0].split(":", 1)[1]
+        if (_d.fromisoformat(iso) - _d.fromisoformat(k_iso)).days > max_days:
+            return {}
+        return json.loads(rows[0][1]).get("rates") or {}
+    except Exception as e:
+        log.warning("kurs push latest: %s", e)
+        return {}
+
+
 def status() -> str:
     last = db.kv_get("rates_push_last")
     if not TOKEN:
